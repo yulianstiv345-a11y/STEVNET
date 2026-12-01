@@ -134,6 +134,10 @@
 .pay-secure{font-size:12px;line-height:1.5;margin-top:6px;padding:9px 11px;background:#eef6f1;border-radius:8px}
 .pay-warn{font-size:12px;font-weight:700;color:#b91c1c;margin-top:4px}
 
+/* Cliente nuevo / recurrente */
+.cust-badge{display:inline-block;margin-left:8px;padding:2px 8px;font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;vertical-align:middle}
+.cust-badge.new{background:#e1efe7;color:#0b6b45}
+.cust-badge.ret{background:#103b46;color:#f6f1e7}
 /* Envío: etiquetas y filas */
 .ship-tag{position:absolute;right:12px;top:12px;z-index:10;display:inline-flex;align-items:center;gap:5px;background:#0b6b45;color:#fff;font-size:11px;font-weight:700;letter-spacing:.02em;padding:5px 9px;box-shadow:0 1px 4px rgba(0,0,0,.25)}
 .ship-tag svg,.ship-inline svg{width:14px;height:14px;flex:none}
@@ -1943,6 +1947,11 @@
       if (dc && dc.text) h += '<p class="mt-1 text-[#103b46]/55">Texto de datos aceptado: “' + esc(dc.text) + '”</p>';
       return h + '</div>';
     }
+    function custBadge(o) {
+      if (!o.customerType) return '';
+      const ret = o.customerType === 'Recurrente';
+      return '<span class="cust-badge ' + (ret ? 'ret' : 'new') + '" title="' + (ret ? (o.previousOrders || 0) + ' compra(s) anterior(es) con este documento' : 'Primera compra con este documento') + '">' + (ret ? 'Recurrente' : 'Nuevo') + '</span>';
+    }
     function renderOrders() {
       const openSet = new Set(Array.from(document.querySelectorAll('#admin-orders-list details[open]')).map(d => d.dataset.oid));
       const orders = getOrders();
@@ -1974,8 +1983,9 @@
            '</div>' +
            (notices ? '<ul class="mt-2 text-[11px] leading-4 text-[#103b46]/60"><li class="font-semibold">Avisos enviados:</li>' + notices + '</ul>' : '') +
           '</div>';
-        return '<details class="border border-[#103b46]/15 bg-white" data-oid="' + esc(o.id) + '"' + (openSet.has(o.id) ? ' open' : '') + '><summary class="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-sm text-[#103b46]"><span class="truncate font-semibold">' + esc(c.name) + '</span><span class="whitespace-nowrap">' + esc(o.status) + ' · ' + fmtPrice(o.total) + mark + '</span></summary>' +
+        return '<details class="border border-[#103b46]/15 bg-white" data-oid="' + esc(o.id) + '"' + (openSet.has(o.id) ? ' open' : '') + '><summary class="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-sm text-[#103b46]"><span class="truncate font-semibold">' + esc(c.name) + custBadge(o) + '</span><span class="whitespace-nowrap">' + esc(o.status) + ' · ' + fmtPrice(o.total) + mark + '</span></summary>' +
           '<div class="border-t border-[#103b46]/10 px-4 py-3 text-sm leading-6 text-[#103b46]/80"><p>' + esc(orderCode(o)) + ' · ' + fmtDate(o.date) + ' · ' + esc(o.source) + '</p><p>' + items + '</p>' +
+          (c.doc ? '<p>Documento: ' + esc(c.doc) + (o.customerType ? ' · ' + (o.customerType === 'Recurrente' ? 'cliente recurrente (' + (o.previousOrders || 0) + ' compra(s) anterior(es))' : 'cliente nuevo') : '') + '</p>' : '') +
           (c.address ? '<p>Envío: ' + esc(c.address) + '</p>' : '') + (c.notes ? '<p>Notas: ' + esc(c.notes) + '</p>' : '') + consentHTML(o) + ship +
           '<div class="mt-3 flex flex-wrap items-center gap-2"><label class="text-xs font-semibold text-[#103b46]/70">Estado:</label><select class="order-status border border-[#103b46]/20 bg-white px-2 py-1.5 text-xs">' + ORDER_STATES.map(st => '<option' + (st === o.status ? ' selected' : '') + '>' + st + '</option>').join('') + '</select>' +
           '<a href="' + waLink(c.phone) + '" target="_blank" rel="noopener noreferrer" class="border border-[#103b46]/25 px-3 py-1.5 text-xs font-semibold">Escribir por WhatsApp</a>' +
@@ -3465,7 +3475,10 @@
     }
     function shipForCheckout() {
       const d = document.getElementById('checkout-department'), c = document.getElementById('checkout-city');
-      return shipQuote(d ? d.value : '', c ? c.value : '', cart);
+      const s = shipQuote(d ? d.value : '', c ? c.value : '', cart);
+      // Cliente NUEVO (su documento no tiene compras anteriores): envío gratis en todo el pedido
+      if (s.known && s.cost > 0 && window.StevCustomerIsNew === true) { s.waived = s.cost; s.cost = 0; s.newCustomer = true; s.reason = 'Cliente nuevo: envío gratis'; }
+      return s;
     }
     function shipTagInline(pid) {
       const p = PRODUCTS.find(x => x.id === pid);
@@ -3475,8 +3488,10 @@
       if (!cart.length) return '';
       if (!s.known) return '<div class="sum-row ship-pending"><span>Envío<span class="ship-sub">Elige tu departamento y ciudad para calcularlo</span></span><span>—</span></div>';
       const sub = s.freeCount && s.paid ? '<span class="ship-sub">' + s.freeCount + ' producto(s) con envío gratis no suman flete</span>' : '';
+      if (s.newCustomer) return '<div class="sum-row ship-free"><span>Envío<span class="ship-sub">Gratis por ser tu primera compra</span></span><span>Gratis</span></div>';
       if (s.cost === 0) return '<div class="sum-row ship-free"><span>Envío</span><span>Gratis</span></div>';
-      return '<div class="sum-row"><span>Envío a ' + esc(s.zone) + sub + '</span><span>' + fmtPrice(s.cost) + '</span></div>';
+      const hint = window.StevCustomerIsNew == null ? '<span class="ship-sub">Envío gratis si es tu primera compra: escribe tu documento</span>' : '';
+      return '<div class="sum-row"><span>Envío a ' + esc(s.zone) + sub + hint + '</span><span>' + fmtPrice(s.cost) + '</span></div>';
     }
     function cartShipRowHTML() {
       if (!cart.length) return '';
@@ -4190,7 +4205,7 @@
   };
 
   const baseSummary = renderCheckoutSummary;
-  renderCheckoutSummary = function () { repriceCart(); baseSummary(); resetPayStep(); prefillCustomer(); renderCheckoutPayment(); };
+  renderCheckoutSummary = function () { repriceCart(); baseSummary(); resetPayStep(); lastDoc = ''; window.StevCustomerIsNew = null; prefillCustomer(); checkNewCustomer(); renderCheckoutPayment(); };
 
   document.getElementById('checkout-payment').addEventListener('change', e => { if (e.target.name === 'checkout-pay') { selectedMethod = e.target.value; renderCheckoutPayment(); } });
   ['input', 'change'].forEach(ev => document.getElementById('checkout-city').addEventListener(ev, () => { if (selectedMethod === 'cod') renderCheckoutPayment(); }));
@@ -4210,7 +4225,7 @@
   document.getElementById('checkout-forget').addEventListener('click', () => {
     try { store.removeItem(CUST_KEY); } catch (e) {}
     CUST_FIELDS.forEach(k => { const el = document.getElementById('checkout-' + k); if (el) el.value = ''; });
-    document.getElementById('checkout-saved').classList.add('hidden'); renderCheckoutPayment();
+    document.getElementById('checkout-saved').classList.add('hidden'); lastDoc = ''; window.StevCustomerIsNew = null; renderCheckoutPayment();
   });
 
   const applyCoupon = () => { couponCode = document.getElementById('coupon-code').value.trim(); renderCheckoutPayment(); };
@@ -4301,7 +4316,31 @@
   });
 
   // ---------- Confirmar pedido ----------
+  // ---------- Cliente nuevo o recurrente (según el número de documento) ----------
+  const docKey = v => String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const SOLD = ['Confirmado', 'Preparando', 'Enviado', 'En camino', 'Entregado'];   // estados que cuentan como compra concretada
+  function localHistory(key) {   // modo sin servidor: mira los pedidos guardados en este navegador
+    return getOrders().filter(o => docKey(String((o.customer || {}).doc || '').split(' ').pop()) === key && o.status !== 'Cancelado' && (SOLD.includes(o.status) || (o.payment || {}).status === 'Pagado')).length;
+  }
   const val = id => document.getElementById(id).value.trim();
+  window.StevCustomerIsNew = null;          // null = aún no se sabe; true = cliente nuevo; false = ya compró antes
+  let lastDoc = '', docTimer, docSeq = 0;
+  async function checkNewCustomer() {
+    const key = docKey(val('checkout-docnumber'));
+    if (!/^[0-9A-Z]{5,15}$/.test(key)) { lastDoc = ''; window.StevCustomerIsNew = null; renderCheckoutPayment(); return; }
+    if (key === lastDoc && window.StevCustomerIsNew !== null) return;
+    lastDoc = key;
+    if (!StevCloud.on) { window.StevCustomerIsNew = localHistory(key) === 0; renderCheckoutPayment(); return; }
+    const seq = ++docSeq;
+    try {
+      const r = await fetch('/api/customer-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: key }) });
+      const out = await r.json().catch(() => ({}));
+      if (seq !== docSeq) return;
+      window.StevCustomerIsNew = r.ok && typeof out.isNew === 'boolean' ? out.isNew : null;
+    } catch (e) { if (seq !== docSeq) return; window.StevCustomerIsNew = null; }
+    renderCheckoutPayment();
+  }
+  ['input', 'change'].forEach(ev => document.getElementById('checkout-docnumber').addEventListener(ev, () => { clearTimeout(docTimer); window.StevCustomerIsNew = null; docTimer = setTimeout(checkNewCustomer, 450); }));
   document.getElementById('checkout-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (sending || !cart.length) return;
@@ -4309,6 +4348,8 @@
     if (!consent.checked) { notify('Debes autorizar el tratamiento de tus datos para continuar.'); return; }
     const policy = getCurrentPolicy(), needsPolicy = !!(policy && policy.items && policy.items.length);
     if (needsPolicy && !document.getElementById('checkout-policies').checked) { notify('Debes aceptar las Políticas de STEV para continuar.'); return; }
+    if (!/^[0-9A-Z]{5,15}$/.test(docKey(val('checkout-docnumber')))) { notify('Revisa tu número de documento.'); return; }
+    await checkNewCustomer();   // confirma si es cliente nuevo antes de calcular el total
     if (selectedMethod === 'cod' && !codAllowed(val('checkout-city'))) { notify('El pago contra entrega no está disponible para esa ciudad.'); return; }
 
     const customer = {};
@@ -4332,14 +4373,15 @@
         order = out;
       } else {
         const id = 'o' + Date.now(), now = new Date().toISOString();
-        order = { orderId: id, code: orderCode({ id }), total: q.total + ship.cost };
-        saveOrder({ id, code: order.code, date: now, source: 'Tienda', status: 'Nuevo', total: q.total + ship.cost, shipping: { cost: ship.cost, zone: ship.zone }, discounts: q.lines.map(l => ({ label: l.label, amount: l.amount })), payment: { method, label, status: method === 'cod' ? 'Contra entrega – por cobrar' : (method === 'wa' ? 'Por acordar' : 'Pendiente de pago') },
+        const prevCount = localHistory(docKey(customer.docnumber));
+        order = { orderId: id, code: orderCode({ id }), total: q.total + ship.cost, customerType: prevCount ? 'Recurrente' : 'Nuevo', previousOrders: prevCount };
+        saveOrder({ id, code: order.code, date: now, source: 'Tienda', status: 'Nuevo', total: q.total + ship.cost, shipping: { cost: ship.cost, zone: ship.zone, reason: ship.reason || '' }, customerType: order.customerType, previousOrders: order.previousOrders, discounts: q.lines.map(l => ({ label: l.label, amount: l.amount })), payment: { method, label, status: method === 'cod' ? 'Contra entrega – por cobrar' : (method === 'wa' ? 'Por acordar' : 'Pendiente de pago') },
           items: cart.map(i => ({ productId: i.productId, name: i.name, variant: i.variant || '', size: i.size, price: i.price })),
           customer: { name: customer.firstname + ' ' + customer.lastname, doc: customer.doctype + ' ' + customer.docnumber, email: customer.email, phone: customer.phone, address: [customer.address, customer.neighborhood, customer.city, customer.department].filter(Boolean).join(', '), notes: customer.notes },
           dataConsent: { accepted: true, at: now, text: consentText }, policyConsent: needsPolicy ? { accepted: true, at: now, version: policy.version } : null });
       }
       const message = ['Hola STEV 👋, hice el pedido ' + order.code + ':', '', ...itemLines, '', 'Subtotal: ' + fmtPrice(q.subtotal), ...q.lines.map(l => l.label + ': −' + fmtPrice(l.amount)), 'Envío' + (ship.zone ? ' a ' + ship.zone : '') + ': ' + (ship.cost ? fmtPrice(ship.cost) : 'Gratis'), 'Total: ' + fmtPrice(order.total), 'Método de pago: ' + label, '',
-        'Nombre: ' + customer.firstname + ' ' + customer.lastname, 'Teléfono: ' + customer.phone, 'Envío: ' + [customer.address, customer.neighborhood, customer.city, customer.department].filter(Boolean).join(', '), customer.notes ? 'Notas: ' + customer.notes : null].filter(x => x !== null).join('\n');
+        'Nombre: ' + customer.firstname + ' ' + customer.lastname, 'Documento: ' + customer.doctype + ' ' + customer.docnumber, order.customerType ? 'Cliente: ' + (order.customerType === 'Recurrente' ? 'Recurrente (' + order.previousOrders + ' compra(s) anterior(es))' : 'Nuevo') : null, 'Teléfono: ' + customer.phone, 'Envío: ' + [customer.address, customer.neighborhood, customer.city, customer.department].filter(Boolean).join(', '), customer.notes ? 'Notas: ' + customer.notes : null].filter(x => x !== null).join('\n');
       saveCustomer(customer);
       const ctx = Object.assign({}, order, { method, waUrl: waUrl(message) });
       showPayStep(ctx);
@@ -4398,7 +4440,7 @@
       d.querySelector('summary').insertAdjacentHTML('beforeend', ' <span class="pay-badge ' + tone + '">' + esc(pay.status) + '</span>');
       d.querySelector('summary').insertAdjacentHTML('afterend', '<div class="pay-row"><b>Pago:</b><select class="pay-method">' + Object.keys(NAMES).map(k => '<option value="' + k + '"' + (k === pay.method ? ' selected' : '') + '>' + NAMES[k] + '</option>').join('') + '</select><select class="pay-status">' + STATUSES.map(t => '<option' + (t === pay.status ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>' +
         (o.receiptPath ? '<button type="button" class="pay-receipt" data-path="' + esc(o.receiptPath) + '">📎 Ver comprobante</button>' : '') +
-        (o.shipping ? '<span class="pay-disc">Envío: ' + (o.shipping.cost ? fmtPrice(o.shipping.cost) : 'gratis') + (o.shipping.zone ? ' · ' + esc(o.shipping.zone) : '') + '</span>' : '') +
+        (o.shipping ? '<span class="pay-disc">Envío: ' + (o.shipping.cost ? fmtPrice(o.shipping.cost) : 'gratis') + (o.shipping.zone ? ' · ' + esc(o.shipping.zone) : '') + (o.shipping.reason ? ' · ' + esc(o.shipping.reason) : '') + '</span>' : '') +
         ((o.discounts || []).length ? '<span class="pay-disc">Descuentos: ' + o.discounts.map(x => esc(x.label) + ' −' + fmtPrice(x.amount)).join(', ') + '</span>' : '') +
         '<span class="pay-disc">Confirma que el dinero llegó antes de despachar.</span></div>');
     });

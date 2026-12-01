@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { sb, siteData } = require('../lib/sb');
 const Pricing = require('../lib/pricing');
 const { shipQuote, normTxt } = require('../lib/shipping');
+const { docKey: makeDocKey, validDoc, countPrevious } = require('../lib/customer');
 
 const METHODS = ['card', 'pse', 'wallet', 'transfer', 'addi', 'cod', 'wa'];
 const ONLINE = ['card', 'pse', 'wallet'];
@@ -32,6 +33,8 @@ module.exports = async (req, res) => {
     if (b.consent !== true) throw new Refuse(400, 'Debes autorizar el tratamiento de tus datos.');
     const need = ['firstname', 'lastname', 'doctype', 'docnumber', 'email', 'phone', 'department', 'city', 'address'];
     if (need.some(k => !clean(c[k]))) throw new Refuse(400, 'Faltan datos de contacto o de envío.');
+    const docKey = makeDocKey(c.docnumber);
+    if (!validDoc(docKey)) throw new Refuse(400, 'Revisa tu número de documento.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(c.email))) throw new Refuse(400, 'El correo no es válido.');
     if (!Array.isArray(b.items) || !b.items.length || b.items.length > 30) throw new Refuse(400, 'El carrito está vacío.');
 
@@ -69,9 +72,14 @@ module.exports = async (req, res) => {
       lines.push({ p, v, size, k });
     }
 
+    // ¿Cliente nuevo? (por número de identificación). Un cliente nuevo no paga envío en ningún producto.
+    const previousOrders = await countPrevious(sb, docKey, old && old.id);
+    const customerType = previousOrders ? 'Recurrente' : 'Nuevo';
+
     // Precios, descuentos y envío
     const q = Pricing.quote(lines.map(l => ({ price: Number(l.v.price), product: l.p })), promos, { method, code: b.couponCode });
     const ship = shipQuote(d.settings, clean(c.department), clean(c.city), lines.map(l => l.p));
+    if (ship.known && ship.cost > 0 && customerType === 'Nuevo') { ship.waived = ship.cost; ship.cost = 0; ship.reason = 'Cliente nuevo: envío gratis'; }
     if (!ship.known) throw new Refuse(400, 'No se pudo calcular el envío. Revisa el departamento.');
     const total = q.total + ship.cost;
     if (Number(b.expectedTotal) !== total) throw new Refuse(409, 'Los precios o el envío cambiaron. Revisa el total y confirma de nuevo.');
@@ -89,7 +97,8 @@ module.exports = async (req, res) => {
     const label = clean(b.methodLabel, 80) || NAMES[method];
     const data = {
       id, source: 'Tienda', date: now, status: 'Nuevo', total, discounts: q.lines.map(l => ({ label: l.label, amount: l.amount })),
-      shipping: { cost: ship.cost, zone: ship.zone },
+      shipping: { cost: ship.cost, zone: ship.zone, reason: ship.reason || '', waived: ship.waived || 0 },
+      customerType, previousOrders,
       payment: { method, label, status },
       items: lines.map(l => ({ productId: l.p.id, variantId: l.v.id, name: l.p.name, variant: l.v.name || '', size: l.size, price: Number(l.v.price) })),
       customer: { name: clean(c.firstname) + ' ' + clean(c.lastname), doc: clean(c.doctype, 20) + ' ' + clean(c.docnumber, 30), email: clean(c.email), phone: clean(c.phone, 30), address: [clean(c.address), clean(c.neighborhood), clean(c.city), clean(c.department)].filter(Boolean).join(', '), notes: clean(c.notes, 300) },
@@ -100,7 +109,7 @@ module.exports = async (req, res) => {
     for (let i = 0; i < 6 && !code; i++) {
       const tryCode = 'STEV-' + String(crypto.randomInt(0, 1000000)).padStart(6, '0');
       try {
-        await sb('/rest/v1/orders', { method: 'POST', headers: { Prefer: 'return=minimal' }, json: { id, code: tryCode, token, total, payment_status: status, data: Object.assign({ code: tryCode }, data) } });
+        await sb('/rest/v1/orders', { method: 'POST', headers: { Prefer: 'return=minimal' }, json: { id, code: tryCode, token, total, payment_status: status, customer_doc: docKey, data: Object.assign({ code: tryCode }, data) } });
         code = tryCode;
       } catch (e) { if (e.status !== 409) throw e; }
     }
@@ -112,7 +121,7 @@ module.exports = async (req, res) => {
     if (dec.size || old) await sb('/rest/v1/site_data?key=eq.products', { method: 'PATCH', headers: { Prefer: 'return=minimal' }, json: { value: JSON.stringify(products), updated_at: now } });
     if (old) await sb('/rest/v1/orders?id=eq.' + encodeURIComponent(old.id), { method: 'DELETE' });
 
-    const out = { orderId: id, code, token, total };
+    const out = { orderId: id, code, token, total, customerType, previousOrders };
     if (ONLINE.includes(method)) {
       const reference = code + '-' + Date.now().toString(36), cents = total * 100;
       const signature = crypto.createHash('sha256').update(reference + cents + 'COP' + secret).digest('hex');
