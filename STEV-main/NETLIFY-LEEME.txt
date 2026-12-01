@@ -1,0 +1,33 @@
+STEV - PREPARACIÓN PARA NETLIFY
+
+Qué se adaptó
+- Se conservaron index.html, api/, lib/ y package.json.
+- Se añadieron cuatro funciones Netlify que reutilizan la lógica existente:
+  /api/config, /api/orders, /api/receipt y /api/payment-status.
+- netlify.toml configura la carpeta publicada, Node 20 y las redirecciones para que el frontend siga llamando a /api/...
+- No se modificaron el diseño ni el catálogo del sitio.
+
+Publicación
+1. Sube el contenido de esta carpeta a un repositorio PRIVADO de GitHub.
+2. En Netlify elige Add new site > Import an existing project y conecta ese repositorio.
+3. Configura Build command vacío y Publish directory como . (punto). La carpeta de funciones ya está indicada en netlify.toml.
+4. Antes de probar pedidos, agrega en Netlify las variables de entorno indicadas abajo.
+5. Despliega y prueba primero /api/config. Debe responder JSON con cloud:true.
+
+Variables de entorno requeridas
+- SUPABASE_URL
+- SUPABASE_ANON_KEY
+- SUPABASE_SERVICE_ROLE_KEY
+- SITE_URL (URL definitiva del sitio Netlify)
+
+Solo si habilitas pagos en línea con Wompi:
+- WOMPI_PUBLIC_KEY
+- WOMPI_INTEGRITY_SECRET
+
+Seguridad
+- Nunca pongas SUPABASE_SERVICE_ROLE_KEY ni WOMPI_INTEGRITY_SECRET en el HTML o en el repositorio.
+- Mantén privado el repositorio.
+- No elimines ni desconectes el despliegue de Vercel hasta verificar en Netlify la tienda, login del administrador, lectura/guardado de productos, creación de pedidos, carga de comprobantes y retorno de Wompi.
+
+Importante
+Esta adaptación de código no puede verificar tus credenciales, tablas, políticas RLS, buckets ni configuración real de Supabase/Wompi. Es necesario probarlos en el entorno Netlify antes de recibir pagos reales.
