@@ -3576,8 +3576,17 @@
     if (!prod) return [];
     return Array.isArray(prod.categories) && prod.categories.length ? prod.categories : (prod.category ? [prod.category] : []);
   }
+  // Formas de pago en las que aplica una promo (vacío = todas). Acepta también el formato anterior (payMethod).
+  function payList(p) {
+    if (Array.isArray(p.payMethods) && p.payMethods.length) return p.payMethods;
+    return ({ transfer: ['transfer'], online: ONLINE, addi: ['addi'], cod: ['cod'] })[p.payMethod] || [];
+  }
+  const payOk = (p, m) => { const l = payList(p); return !l.length || l.includes(m); };
   function applies(promo, prod) {
-    if (promo.scope === 'category') return categoriesOf(prod).includes(promo.category);
+    if (promo.scope === 'category') {
+      const cs = Array.isArray(promo.categories) && promo.categories.length ? promo.categories : (promo.category ? [promo.category] : []);
+      return categoriesOf(prod).some(c => cs.includes(c));
+    }
     if (promo.scope === 'products') return !!prod && (promo.productIds || []).includes(prod.id);
     return true;
   }
@@ -3626,13 +3635,24 @@
     const units = items.map(i => ({ price: Number(i.price) || 0, net: Number(i.price) || 0, product: i.product || null, used: false }));
     const subtotal = units.reduce((a, u) => a + u.price, 0);
     const code = normCode(opts.code), group = methodGroup(opts.method);
-    const live = (promos || []).filter(p => isLive(p, opts.now) && p.type !== 'info');
-    const usable = live.filter(p => subtotal >= (Number(p.minSubtotal) || 0) && (!normCode(p.code) || normCode(p.code) === code));
+    // Los bonos "after" (para la siguiente compra) solo existen si el cliente los ganó: opts.earned = lista de ids
+    const earned = Array.isArray(opts.earned) ? opts.earned : [];
+    const live = (promos || []).filter(p => isLive(p, opts.now) && p.type !== 'info' && (p.when !== 'after' || earned.includes(p.id)));
+    // Condiciones extra de cada promo: quién la puede usar, cantidad mínima de pares y límite de usos por cliente
+    const usedMap = opts.used || {};
+    const extraOk = p => {
+      if (p.audience === 'new' && opts.isNew !== true) return false;
+      if (p.audience === 'returning' && opts.isNew !== false) return false;
+      if ((Number(p.minItems) || 0) > units.length) return false;
+      if (p.oncePerCustomer && usedMap[p.id] > 0) return false;
+      return true;
+    };
+    const usable = live.filter(p => subtotal >= (Number(p.minSubtotal) || 0) && (!normCode(p.code) || normCode(p.code) === code) && extraOk(p));
     const lines = [];
     const add = o => lines.push({ id: o.promo.id, badge: o.promo.badge || '', label: o.promo.title || o.promo.badge || 'Promoción', amount: o.total });
 
     // 1) 2x1 y porcentajes por producto: cada par usa solo una (la que más ahorra)
-    let pool = usable.filter(p => !p.payMethod && (p.type === 'nxm' || p.type === 'percent'));
+    let pool = usable.filter(p => (p.type === 'nxm' || p.type === 'percent') && (p.type === 'nxm' ? payOk(p, opts.method) : !payList(p).length));
     for (;;) {
       const o = best(pool.map(p => itemOffer(p, units)));
       if (!o) break;
@@ -3641,10 +3661,10 @@
       pool = pool.filter(p => p !== o.promo);
     }
     // 2) Un solo bono de valor fijo (el mayor)
-    const bonus = best(usable.filter(p => !p.payMethod && p.type === 'fixed').map(p => orderOffer(p, units)));
+    const bonus = best(usable.filter(p => !payList(p).length && p.type === 'fixed').map(p => orderOffer(p, units)));
     if (bonus) { spread(bonus); add(bonus); }
     // 3) Un solo descuento por método de pago (el mayor)
-    const pay = group ? best(usable.filter(p => p.payMethod === group).map(p => orderOffer(p, units))) : null;
+    const pay = opts.method ? best(usable.filter(p => payList(p).length && payOk(p, opts.method)).map(p => orderOffer(p, units))) : null;
     if (pay) { spread(pay); add(pay); }
 
     const total = units.reduce((a, u) => a + u.net, 0);
@@ -3933,11 +3953,12 @@
   <script>
 /* Banner de promociones del carrito + editor en el panel de administración */
 (function () {
-  const SOON = (id, o) => Object.assign({ id, active: false, type: 'nxm', badge: '', title: '', description: '', cta: 'Agregar más', bg: '#103b46', text: '#ffffff', tagBg: '#ffd23f', tagText: '#111111', get: 2, pay: 1, percent: 10, amount: 20000, minSubtotal: 0, scope: 'all', category: '', productIds: [], payMethod: '', code: '', start: '', end: '', action: 'collection', target: '' }, o);
+  const SOON = (id, o) => Object.assign({ id, active: false, type: 'nxm', badge: '', title: '', description: '', cta: 'Agregar más', bg: '#103b46', text: '#ffffff', tagBg: '#ffd23f', tagText: '#111111', get: 2, pay: 1, percent: 10, amount: 20000, minSubtotal: 0, when: 'before', payMethods: [], audience: 'all', minItems: 0, oncePerCustomer: false, categories: [], scope: 'all', category: '', productIds: [], payMethod: '', code: '', start: '', end: '', action: 'collection', target: '' }, o);
   const PRESETS = {
     nxm: { type: 'nxm', badge: '2x1', title: 'Compra 1 y lleva 2', description: 'Agrega dos pares: el de menor valor te sale gratis.', bg: '#b3122e', tagBg: '#ffd23f', action: 'collection' },
     percent: { type: 'percent', badge: '-20%', title: '20% de descuento', description: 'Aplica automáticamente a los productos de la promoción.', percent: 20, bg: '#103b46', tagBg: '#ff5a36', tagText: '#ffffff' },
     bonus: { type: 'fixed', badge: 'BONO', title: '$20.000 de regalo', description: 'En compras desde $300.000.', amount: 20000, minSubtotal: 300000, bg: '#4b1d6b', tagBg: '#5ef2a0' },
+    bonusAfter: { type: 'fixed', badge: 'BONO', title: '$20.000 para tu próxima compra', description: 'Paga en línea hoy y recibe un bono para tu siguiente pedido.', amount: 20000, minSubtotal: 0, when: 'after', bg: '#4b1d6b', tagBg: '#5ef2a0' },
     transfer: { type: 'percent', badge: '-10%', title: 'Paga por transferencia', description: 'Recibe 10% de descuento al elegir transferencia bancaria al finalizar.', percent: 10, payMethod: 'transfer', bg: '#0b5d4b', tagBg: '#c6ff4a' },
     info: { type: 'info', badge: 'NUEVO', title: 'Envío gratis', description: 'Escribe aquí las condiciones. Este banner es solo informativo: no cambia el total.', bg: '#092d36', tagBg: '#c8aa79' }
   };
@@ -3952,6 +3973,9 @@
   const color = (v, d) => (/^#[0-9a-f]{6}$/i.test(v) ? v : d);
   const live = () => get().filter(p => StevPricing.isLive(p));
   const productById = id => PRODUCTS.find(p => p.id === id);
+  const PAY_OPTIONS = [['transfer', 'Transferencia bancaria'], ['card', 'Tarjeta crédito o débito'], ['pse', 'PSE'], ['wallet', 'Nequi y Bancolombia'], ['addi', 'Addi'], ['cod', 'Contra entrega']];
+  const payMethodsOf = p => (Array.isArray(p.payMethods) && p.payMethods.length ? p.payMethods : ({ transfer: ['transfer'], online: ['card', 'pse', 'wallet'], addi: ['addi'], cod: ['cod'] })[p.payMethod] || []);
+  const catsOf = p => (Array.isArray(p.categories) && p.categories.length ? p.categories : (p.category ? [p.category] : []));
 
   function bannerHTML(p, progress, preview) {
     return '<button type="button" class="promo-card" data-promo="' + esc(p.id) + '"' + (preview ? ' tabindex="-1"' : '') +
@@ -3964,6 +3988,7 @@
   }
   // Mensaje que ayuda al cliente a completar la promoción
   function progressText(p) {
+    if (p.when === 'after') return '';   // el banner se ve completo, pero sin mostrar el código
     if (p.code) return 'Usa el código ' + String(p.code).toUpperCase() + ' al finalizar';
     const subtotal = cart.reduce((a, i) => a + i.price, 0);
     const min = Number(p.minSubtotal) || 0;
@@ -3974,7 +3999,7 @@
       const missing = (p.get - (eligible % p.get)) % p.get;
       return missing ? '¡Agrega ' + missing + ' más y actívala!' : '✓ Promoción activada';
     }
-    if (p.payMethod || p.type === 'info') return '';
+    if (payMethodsOf(p).length || p.type === 'info') return '';
     return eligible ? '✓ Promoción activada' : '';
   }
 
@@ -4048,9 +4073,15 @@
       (isFixed ? field('Valor del bono (COP)', input('amount', p, 'number')) : '') +
       (p.type !== 'info' ? field('Compra mínima (COP, 0 = sin mínimo)', input('minSubtotal', p, 'number')) +
         field('Código del bono (vacío = automático)', input('code', p, 'text', 'Ej. BIENVENIDA')) : '') +
-      (isPercent || isFixed ? field('Solo si paga con', select('payMethod', opt('', 'Cualquier método', p.payMethod) + opt('transfer', 'Transferencia bancaria', p.payMethod) + opt('online', 'Pago en línea (tarjeta, PSE, billeteras)', p.payMethod) + opt('addi', 'Addi', p.payMethod) + opt('cod', 'Contra entrega', p.payMethod)), 'wide') : '') +
+      (p.type !== 'info' ? field('¿Cuándo se puede usar?', select('when', opt('before', 'Antes de comprar (cualquier cliente)', p.when) + opt('after', 'Después de una compra con pago en línea (bono para la siguiente compra)', p.when)), 'wide') : '') +
+      (p.type !== 'info' && p.when === 'after' ? '<p class="pr-help wide">El banner SÍ se muestra en el carrito (con tu título y descripción), pero el código NO. El bono no se aplica en la compra actual: se le entrega al cliente en la pantalla “Pago aprobado”, y solo lo puede usar quien ya pagó en línea una compra anterior (se valida por su número de documento). Cada compra en línea da un uso.</p>' : '') +
+      (p.type !== 'info' ? '<p class="pr-sub">Condiciones (todas son opcionales)</p>' +
+        '<div class="wide"><span class="pr-field"><span>Formas de pago en las que aplica (marca varias; sin marcar = todas)</span></span><div class="pr-products" style="margin-top:6px">' + PAY_OPTIONS.map(o => '<label><input type="checkbox" data-pm="' + o[0] + '"' + (payMethodsOf(p).includes(o[0]) ? ' checked' : '') + '> ' + o[1] + '</label>').join('') + '</div></div>' +
+        field('Quién puede usarla', select('audience', opt('all', 'Todos los clientes', p.audience) + opt('new', 'Solo clientes nuevos (sin compras anteriores)', p.audience) + opt('returning', 'Solo clientes recurrentes (ya compraron)', p.audience)), 'wide') +
+        field('Cantidad mínima de pares en la compra (0 = sin mínimo)', input('minItems', p, 'number')) +
+        '<label class="pr-switch wide"><input type="checkbox" data-f="oncePerCustomer"' + (p.oncePerCustomer ? ' checked' : '') + '> Solo una vez por cliente (se controla por número de documento)</label>' : '') +
       field('Productos que participan', select('scope', opt('all', 'Todos', p.scope) + opt('category', 'Una categoría', p.scope) + opt('products', 'Productos específicos', p.scope)), 'wide') +
-      (p.scope === 'category' ? field('Categoría', select('category', opt('', 'Elegir…', p.category) + cats), 'wide') : '') +
+      (p.scope === 'category' ? '<div class="wide"><span class="pr-field"><span>Categorías (marca una o varias)</span></span><div class="pr-products" style="margin-top:6px">' + CATEGORIES.map(c => '<label><input type="checkbox" data-cat="' + esc(c.key) + '"' + (catsOf(p).includes(c.key) ? ' checked' : '') + '> ' + esc(c.label) + '</label>').join('') + '</div></div>' : '') +
       (p.scope === 'products' ? '<div class="pr-products wide">' + PRODUCTS.map(x => '<label><input type="checkbox" data-product="' + esc(x.id) + '"' + (p.productIds.includes(x.id) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('') + '</div>' : '') +
       field('Desde (opcional)', input('start', p, 'date')) + field('Hasta (opcional)', input('end', p, 'date')) +
       '<p class="pr-sub">Al tocar el banner</p>' +
@@ -4064,7 +4095,7 @@
     const view = document.getElementById('admin-promos-view'), list = get();
     view.innerHTML = '<h3 class="editorial text-xl text-[#103b46]">Promociones del carrito</h3>' +
       '<p class="pr-help">Las promociones <strong>activas</strong> aparecen arriba en el carrito, en este orden. Cada par usa una sola promo por producto (la que más ahorre); además se pueden sumar un bono y un descuento por método de pago.</p>' +
-      '<div class="pr-add">' + [['nxm', '+ 2x1'], ['percent', '+ % de descuento'], ['bonus', '+ Bono'], ['transfer', '+ Descuento por transferencia'], ['info', '+ Solo aviso']].map(x => '<button type="button" data-add="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>' +
+      '<div class="pr-add">' + [['nxm', '+ 2x1'], ['percent', '+ % de descuento'], ['bonus', '+ Bono'], ['bonusAfter', '+ Bono para próxima compra'], ['transfer', '+ Descuento por transferencia'], ['info', '+ Solo aviso']].map(x => '<button type="button" data-add="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>' +
       list.map((p, i) => '<div class="pr-item" data-id="' + esc(p.id) + '">' +
         '<div class="pr-preview">' + bannerHTML(p, '', true) + '</div>' +
         '<div class="pr-bar"><label class="pr-switch"><input type="checkbox" data-f="active"' + (p.active ? ' checked' : '') + '> ' + (p.active ? 'Activa' : 'Apagada') + (p.active && !StevPricing.isLive(p) ? ' (fuera de fechas)' : '') + '</label>' +
@@ -4077,7 +4108,9 @@
     const item = e.target.closest('.pr-item'); if (!item) return;
     const list = get(), p = list.find(x => x.id === item.dataset.id); if (!p) return;
     const f = e.target.dataset.f, product = e.target.dataset.product;
-    if (product) p.productIds = e.target.checked ? p.productIds.concat(product) : p.productIds.filter(x => x !== product);
+    if (e.target.dataset.pm) { const cur = payMethodsOf(p), k = e.target.dataset.pm; p.payMethods = e.target.checked ? cur.concat(k) : cur.filter(x => x !== k); p.payMethod = ''; }
+    else if (e.target.dataset.cat) { const cur = catsOf(p), k = e.target.dataset.cat; p.categories = e.target.checked ? cur.concat(k) : cur.filter(x => x !== k); }
+    else if (product) p.productIds = e.target.checked ? p.productIds.concat(product) : p.productIds.filter(x => x !== product);
     else if (f) {
       p[f] = e.target.type === 'checkbox' ? e.target.checked : (e.target.type === 'number' ? Math.max(0, Number(e.target.value) || 0) : e.target.value);
       if (f === 'action') p.target = '';
@@ -4085,7 +4118,7 @@
     } else return;
     save(list); renderCart(); renderCheckoutPayment();
     // Solo se redibuja el formulario cuando cambian las opciones, para no perder el cursor
-    if (['active', 'type', 'scope', 'action'].includes(f)) renderAdmin();
+    if (['active', 'type', 'scope', 'action', 'when'].includes(f)) renderAdmin();
     else item.querySelector('.pr-preview').innerHTML = bannerHTML(p, '', true);
   }
   adminView.addEventListener('input', e => { if (e.target.type !== 'checkbox' && e.target.tagName !== 'SELECT') onEdit(e); });
@@ -4138,7 +4171,7 @@
 
   // ---------- Precios ----------
   const priceItems = () => cart.map(i => ({ price: i.price, product: PRODUCTS.find(p => p.id === i.productId) }));
-  const quote = method => StevPricing.quote(priceItems(), StevPromos.get(), { method, code: couponCode });
+  const quote = method => StevPricing.quote(priceItems(), StevPromos.get(), { method, code: couponCode, earned: window.StevCustomerEarned || [], isNew: window.StevCustomerIsNew, used: window.StevCustomerUsed || {} });
   // El carrito guardado se actualiza con los precios vigentes
   function repriceCart() {
     cart.forEach(item => {
@@ -4324,18 +4357,35 @@
   }
   const val = id => document.getElementById(id).value.trim();
   window.StevCustomerIsNew = null;          // null = aún no se sabe; true = cliente nuevo; false = ya compró antes
+  let earnedList = [];                      // bonos "para la siguiente compra" que este documento ya ganó
+  let usedMap = {};                         // cuántas veces este documento usó cada promoción
+  Object.defineProperty(window, 'StevCustomerUsed', { get: () => (window.StevCustomerIsNew === null ? {} : usedMap) });
+  function localUsed(key) {                 // modo sin servidor
+    const used = {};
+    getOrders().filter(o => docKey(String((o.customer || {}).doc || '').split(' ').pop()) === key && o.status !== 'Cancelado' && (o.payment || {}).status !== 'Pago rechazado').forEach(o => (o.promoIds || []).forEach(id => { used[id] = (used[id] || 0) + 1; }));
+    return used;
+  }
+  Object.defineProperty(window, 'StevCustomerEarned', { get: () => (window.StevCustomerIsNew === null ? [] : earnedList) });
+  function localEarned(key) {               // modo sin servidor
+    const mine = getOrders().filter(o => docKey(String((o.customer || {}).doc || '').split(' ').pop()) === key && o.status !== 'Cancelado');
+    const online = mine.filter(o => (o.payment || {}).status === 'Pagado' && ['card', 'pse', 'wallet'].includes((o.payment || {}).method)).length;
+    const used = {}; mine.filter(o => (o.payment || {}).status !== 'Pago rechazado').forEach(o => (o.promoIds || []).forEach(id => { used[id] = (used[id] || 0) + 1; }));
+    return StevPromos.get().filter(p => p.when === 'after' && online - (used[p.id] || 0) > 0).map(p => p.id);
+  }
   let lastDoc = '', docTimer, docSeq = 0;
   async function checkNewCustomer() {
     const key = docKey(val('checkout-docnumber'));
     if (!/^[0-9A-Z]{5,15}$/.test(key)) { lastDoc = ''; window.StevCustomerIsNew = null; renderCheckoutPayment(); return; }
     if (key === lastDoc && window.StevCustomerIsNew !== null) return;
     lastDoc = key;
-    if (!StevCloud.on) { window.StevCustomerIsNew = localHistory(key) === 0; renderCheckoutPayment(); return; }
+    if (!StevCloud.on) { earnedList = localEarned(key); usedMap = localUsed(key); window.StevCustomerIsNew = localHistory(key) === 0; renderCheckoutPayment(); return; }
     const seq = ++docSeq;
     try {
       const r = await fetch('/api/customer-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ doc: key }) });
       const out = await r.json().catch(() => ({}));
       if (seq !== docSeq) return;
+      earnedList = Array.isArray(out.earned) ? out.earned : [];
+      usedMap = out.used && typeof out.used === 'object' ? out.used : {};
       window.StevCustomerIsNew = r.ok && typeof out.isNew === 'boolean' ? out.isNew : null;
     } catch (e) { if (seq !== docSeq) return; window.StevCustomerIsNew = null; }
     renderCheckoutPayment();
@@ -4375,7 +4425,7 @@
         const id = 'o' + Date.now(), now = new Date().toISOString();
         const prevCount = localHistory(docKey(customer.docnumber));
         order = { orderId: id, code: orderCode({ id }), total: q.total + ship.cost, customerType: prevCount ? 'Recurrente' : 'Nuevo', previousOrders: prevCount };
-        saveOrder({ id, code: order.code, date: now, source: 'Tienda', status: 'Nuevo', total: q.total + ship.cost, shipping: { cost: ship.cost, zone: ship.zone, reason: ship.reason || '' }, customerType: order.customerType, previousOrders: order.previousOrders, discounts: q.lines.map(l => ({ label: l.label, amount: l.amount })), payment: { method, label, status: method === 'cod' ? 'Contra entrega – por cobrar' : (method === 'wa' ? 'Por acordar' : 'Pendiente de pago') },
+        saveOrder({ id, code: order.code, date: now, source: 'Tienda', status: 'Nuevo', total: q.total + ship.cost, shipping: { cost: ship.cost, zone: ship.zone, reason: ship.reason || '' }, customerType: order.customerType, previousOrders: order.previousOrders, discounts: q.lines.map(l => ({ id: l.id, label: l.label, amount: l.amount })), promoIds: q.lines.map(l => l.id), payment: { method, label, status: method === 'cod' ? 'Contra entrega – por cobrar' : (method === 'wa' ? 'Por acordar' : 'Pendiente de pago') },
           items: cart.map(i => ({ productId: i.productId, name: i.name, variant: i.variant || '', size: i.size, price: i.price })),
           customer: { name: customer.firstname + ' ' + customer.lastname, doc: customer.doctype + ' ' + customer.docnumber, email: customer.email, phone: customer.phone, address: [customer.address, customer.neighborhood, customer.city, customer.department].filter(Boolean).join(', '), notes: customer.notes },
           dataConsent: { accepted: true, at: now, text: consentText }, policyConsent: needsPolicy ? { accepted: true, at: now, version: policy.version } : null });
@@ -4412,13 +4462,14 @@
       view.innerHTML = '<div class="pay-result-card"><div class="pay-result-icon ' + tone + '">' + icon + '</div><h2 class="editorial">' + title + '</h2><p>Pedido <b>' + esc(code) + '</b></p><p>' + text + '</p><a class="step-btn wa" target="_blank" rel="noopener" href="' + esc(waUrl('Hola STEV 👋, consulto por mi pedido ' + code)) + '">Escribir por WhatsApp</a><button type="button" class="step-btn primary">Volver a la tienda</button></div>';
       view.querySelector('button').onclick = () => { view.remove(); history.replaceState(null, '', location.pathname); };
     };
+    const bonusHTML = list => (list || []).map(b => '<br><br>🎁 <b>' + esc(b.title) + '</b><br>' + (b.code ? 'Tu código para la próxima compra: <b>' + esc(b.code) + '</b>' : 'Se aplicará automáticamente en tu próxima compra.') + '<br><small>Guárdalo: solo funciona con el documento de esta compra.</small>').join('');
     paint('…', 'wait', 'Consultando tu pago', 'Un momento, por favor.');
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
         const r = await fetch('/api/payment-status?' + new URLSearchParams({ code, t, id: id || '' }));
         if (!r.ok) throw new Error('estado');
         const out = await r.json();
-        if (out.paymentStatus === 'Pagado') { cart.length = 0; renderCart(); sstore.removeItem('stev_pending_pay'); paint('✓', 'good', '¡Pago aprobado!', 'Recibimos tu pago de ' + fmtPrice(out.total) + '. Ya estamos preparando tu pedido.'); return; }
+        if (out.paymentStatus === 'Pagado') { cart.length = 0; renderCart(); sstore.removeItem('stev_pending_pay'); paint('✓', 'good', '¡Pago aprobado!', 'Recibimos tu pago de ' + fmtPrice(out.total) + '. Ya estamos preparando tu pedido.' + bonusHTML(out.bonuses)); return; }
         if (out.paymentStatus === 'Pago rechazado') { paint('✕', 'bad', 'El pago no se aprobó', 'Tu carrito sigue guardado: puedes intentar de nuevo o elegir otro método.'); return; }
         if (out.paymentStatus === 'Revisar pago') { paint('!', 'wait', 'Estamos revisando tu pago', 'Escríbenos por WhatsApp para confirmarlo.'); return; }
         paint('…', 'wait', 'Pago en proceso', 'Tu banco aún no confirma. No vuelvas a pagar; te avisaremos.');

@@ -19,8 +19,17 @@
     if (!prod) return [];
     return Array.isArray(prod.categories) && prod.categories.length ? prod.categories : (prod.category ? [prod.category] : []);
   }
+  // Formas de pago en las que aplica una promo (vacío = todas). Acepta también el formato anterior (payMethod).
+  function payList(p) {
+    if (Array.isArray(p.payMethods) && p.payMethods.length) return p.payMethods;
+    return ({ transfer: ['transfer'], online: ONLINE, addi: ['addi'], cod: ['cod'] })[p.payMethod] || [];
+  }
+  const payOk = (p, m) => { const l = payList(p); return !l.length || l.includes(m); };
   function applies(promo, prod) {
-    if (promo.scope === 'category') return categoriesOf(prod).includes(promo.category);
+    if (promo.scope === 'category') {
+      const cs = Array.isArray(promo.categories) && promo.categories.length ? promo.categories : (promo.category ? [promo.category] : []);
+      return categoriesOf(prod).some(c => cs.includes(c));
+    }
     if (promo.scope === 'products') return !!prod && (promo.productIds || []).includes(prod.id);
     return true;
   }
@@ -69,13 +78,24 @@
     const units = items.map(i => ({ price: Number(i.price) || 0, net: Number(i.price) || 0, product: i.product || null, used: false }));
     const subtotal = units.reduce((a, u) => a + u.price, 0);
     const code = normCode(opts.code), group = methodGroup(opts.method);
-    const live = (promos || []).filter(p => isLive(p, opts.now) && p.type !== 'info');
-    const usable = live.filter(p => subtotal >= (Number(p.minSubtotal) || 0) && (!normCode(p.code) || normCode(p.code) === code));
+    // Los bonos "after" (para la siguiente compra) solo existen si el cliente los ganó: opts.earned = lista de ids
+    const earned = Array.isArray(opts.earned) ? opts.earned : [];
+    const live = (promos || []).filter(p => isLive(p, opts.now) && p.type !== 'info' && (p.when !== 'after' || earned.includes(p.id)));
+    // Condiciones extra de cada promo: quién la puede usar, cantidad mínima de pares y límite de usos por cliente
+    const usedMap = opts.used || {};
+    const extraOk = p => {
+      if (p.audience === 'new' && opts.isNew !== true) return false;
+      if (p.audience === 'returning' && opts.isNew !== false) return false;
+      if ((Number(p.minItems) || 0) > units.length) return false;
+      if (p.oncePerCustomer && usedMap[p.id] > 0) return false;
+      return true;
+    };
+    const usable = live.filter(p => subtotal >= (Number(p.minSubtotal) || 0) && (!normCode(p.code) || normCode(p.code) === code) && extraOk(p));
     const lines = [];
     const add = o => lines.push({ id: o.promo.id, badge: o.promo.badge || '', label: o.promo.title || o.promo.badge || 'Promoción', amount: o.total });
 
     // 1) 2x1 y porcentajes por producto: cada par usa solo una (la que más ahorra)
-    let pool = usable.filter(p => !p.payMethod && (p.type === 'nxm' || p.type === 'percent'));
+    let pool = usable.filter(p => (p.type === 'nxm' || p.type === 'percent') && (p.type === 'nxm' ? payOk(p, opts.method) : !payList(p).length));
     for (;;) {
       const o = best(pool.map(p => itemOffer(p, units)));
       if (!o) break;
@@ -84,10 +104,10 @@
       pool = pool.filter(p => p !== o.promo);
     }
     // 2) Un solo bono de valor fijo (el mayor)
-    const bonus = best(usable.filter(p => !p.payMethod && p.type === 'fixed').map(p => orderOffer(p, units)));
+    const bonus = best(usable.filter(p => !payList(p).length && p.type === 'fixed').map(p => orderOffer(p, units)));
     if (bonus) { spread(bonus); add(bonus); }
     // 3) Un solo descuento por método de pago (el mayor)
-    const pay = group ? best(usable.filter(p => p.payMethod === group).map(p => orderOffer(p, units))) : null;
+    const pay = opts.method ? best(usable.filter(p => payList(p).length && payOk(p, opts.method)).map(p => orderOffer(p, units))) : null;
     if (pay) { spread(pay); add(pay); }
 
     const total = units.reduce((a, u) => a + u.net, 0);

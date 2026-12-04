@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { sb, siteData } = require('../lib/sb');
 const Pricing = require('../lib/pricing');
 const { shipQuote, normTxt } = require('../lib/shipping');
-const { docKey: makeDocKey, validDoc, countPrevious } = require('../lib/customer');
+const { docKey: makeDocKey, validDoc, history, earnedIds } = require('../lib/customer');
 
 const METHODS = ['card', 'pse', 'wallet', 'transfer', 'addi', 'cod', 'wa'];
 const ONLINE = ['card', 'pse', 'wallet'];
@@ -73,11 +73,13 @@ module.exports = async (req, res) => {
     }
 
     // ¿Cliente nuevo? (por número de identificación). Un cliente nuevo no paga envío en ningún producto.
-    const previousOrders = await countPrevious(sb, docKey, old && old.id);
+    const hist = await history(sb, docKey, old && old.id);
+    const previousOrders = hist.previous;
     const customerType = previousOrders ? 'Recurrente' : 'Nuevo';
+    const earned = earnedIds(promos, hist);   // bonos "para la siguiente compra" que este documento ya ganó
 
     // Precios, descuentos y envío
-    const q = Pricing.quote(lines.map(l => ({ price: Number(l.v.price), product: l.p })), promos, { method, code: b.couponCode });
+    const q = Pricing.quote(lines.map(l => ({ price: Number(l.v.price), product: l.p })), promos, { method, code: b.couponCode, earned, isNew: previousOrders === 0, used: hist.used });
     const ship = shipQuote(d.settings, clean(c.department), clean(c.city), lines.map(l => l.p));
     if (ship.known && ship.cost > 0 && customerType === 'Nuevo') { ship.waived = ship.cost; ship.cost = 0; ship.reason = 'Cliente nuevo: envío gratis'; }
     if (!ship.known) throw new Refuse(400, 'No se pudo calcular el envío. Revisa el departamento.');
@@ -96,7 +98,7 @@ module.exports = async (req, res) => {
     const status = method === 'cod' ? 'Contra entrega – por cobrar' : (method === 'wa' ? 'Por acordar' : 'Pendiente de pago');
     const label = clean(b.methodLabel, 80) || NAMES[method];
     const data = {
-      id, source: 'Tienda', date: now, status: 'Nuevo', total, discounts: q.lines.map(l => ({ label: l.label, amount: l.amount })),
+      id, source: 'Tienda', date: now, status: 'Nuevo', total, discounts: q.lines.map(l => ({ id: l.id, label: l.label, amount: l.amount })), promoIds: q.lines.map(l => l.id),
       shipping: { cost: ship.cost, zone: ship.zone, reason: ship.reason || '', waived: ship.waived || 0 },
       customerType, previousOrders,
       payment: { method, label, status },
